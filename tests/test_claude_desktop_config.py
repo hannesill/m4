@@ -1,7 +1,10 @@
 """Claude Desktop configuration discovery using synthetic installation paths."""
 
+import builtins
 import importlib
+import io
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -113,3 +116,57 @@ def test_setup_preserves_other_settings_and_leaves_traditional_file_untouched(
         "mcpServers": {**existing["mcpServers"], "m4": {"command": "m4-mcp"}},
     }
     assert traditional.read_text() == '{"leave": "unchanged"}'
+
+
+NON_ASCII_SERVER = {
+    "command": r"C:\Users\José\tools\server.exe",
+    "args": ["--root", r"D:\研究\データ"],
+}
+
+
+@pytest.fixture
+def roaming_config(home, monkeypatch):
+    config = home / "AppData" / "Roaming" / "Claude" / CONFIG_NAME
+    config.parent.mkdir(parents=True)
+    monkeypatch.setattr(
+        setup,
+        "create_mcp_config",
+        lambda *args, **kwargs: {"mcpServers": {"m4": {"command": "m4-mcp"}}},
+    )
+    return config
+
+
+@pytest.fixture
+def windows_default_encoding(monkeypatch):
+    """Make open() without an encoding behave like Windows with cp1252."""
+
+    def cp1252_open(file, mode="r", *args, encoding=None, **kwargs):
+        if "b" not in mode and encoding is None:
+            encoding = "cp1252"
+        return builtins.open(file, mode, *args, encoding=encoding, **kwargs)
+
+    monkeypatch.setattr(setup, "open", cp1252_open, raising=False)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_setup_keeps_non_ascii_paths_of_other_servers(
+    roaming_config, windows_default_encoding, encoding
+):
+    existing = {"mcpServers": {"other": NON_ASCII_SERVER}}
+    roaming_config.write_text(
+        json.dumps(existing, ensure_ascii=False), encoding=encoding
+    )
+    assert setup.setup_claude_desktop() is True
+    assert json.loads(roaming_config.read_text(encoding="utf-8")) == {
+        "mcpServers": {"other": NON_ASCII_SERVER, "m4": {"command": "m4-mcp"}}
+    }
+
+
+def test_setup_succeeds_when_stdout_cannot_encode_emoji(roaming_config, monkeypatch):
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
+    assert setup.setup_claude_desktop() is True
+    sys.stdout.flush()
+    output = raw.getvalue().decode("cp1252")
+    assert "? Successfully configured Claude Desktop!" in output
+    assert "m4" in json.loads(roaming_config.read_text(encoding="utf-8"))["mcpServers"]
