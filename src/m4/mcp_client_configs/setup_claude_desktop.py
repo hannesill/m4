@@ -6,9 +6,23 @@ Automatically configures Claude Desktop to use the M4 MCP server.
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 from m4.config import get_active_backend
+
+
+def _print(message: str) -> None:
+    """Print, replacing characters that stdout cannot encode.
+
+    A redirected stdout on Windows uses the ANSI code page (often cp1252),
+    which has no emoji, so a plain print() would raise UnicodeEncodeError.
+    """
+    try:
+        print(message)
+    except UnicodeEncodeError:
+        encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+        print(message.encode(encoding, errors="replace").decode(encoding))
 
 
 def get_claude_config_path():
@@ -185,20 +199,21 @@ def setup_claude_desktop(
     """Setup Claude Desktop with M4 MCP server."""
     try:
         claude_config_path = get_claude_config_path()
-        print(f"Found Claude Desktop config at: {claude_config_path}")
+        _print(f"Found Claude Desktop config at: {claude_config_path}")
 
         # Load existing config or create new one
         existing_config = {}
         if claude_config_path.exists() and claude_config_path.stat().st_size > 0:
             try:
-                with open(claude_config_path) as f:
+                # Claude Desktop writes UTF-8; accept a BOM from editors like Notepad.
+                with open(claude_config_path, encoding="utf-8-sig") as f:
                     existing_config = json.load(f)
-                print("Loaded existing Claude Desktop configuration")
+                _print("Loaded existing Claude Desktop configuration")
             except json.JSONDecodeError:
-                print("Found corrupted config file, creating new configuration")
+                _print("Found corrupted config file, creating new configuration")
                 existing_config = {}
         else:
-            print("Creating new Claude Desktop configuration")
+            _print("Creating new Claude Desktop configuration")
 
         # Create MCP config
         mcp_config = create_mcp_config(
@@ -215,47 +230,51 @@ def setup_claude_desktop(
         claude_config_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Write updated config
-        with open(claude_config_path, "w") as f:
+        with open(claude_config_path, "w", encoding="utf-8") as f:
             json.dump(existing_config, f, indent=2)
 
-        print("✅ Successfully configured Claude Desktop!")
-        print(f"📁 Config file: {claude_config_path}")
+        _print("✅ Successfully configured Claude Desktop!")
+        _print(f"📁 Config file: {claude_config_path}")
 
         active_backend = get_active_backend()
-        print(f"🔧 Backend: {active_backend} (use 'm4 backend' to switch)")
+        _print(f"🔧 Backend: {active_backend} (use 'm4 backend' to switch)")
 
         if active_backend == "duckdb":
             db_path_display = (
                 db_path or "default (m4_data/databases/mimic_iv_demo.duckdb)"
             )
-            print(f"💾 Database: {db_path_display}")
+            _print(f"💾 Database: {db_path_display}")
         elif active_backend == "bigquery":
             project_display = project_id or "physionet-data"
-            print(f"☁️  Project: {project_display}")
+            _print(f"☁️  Project: {project_display}")
 
         if oauth2_enabled:
-            print("🔐 OAuth2 Authentication: Enabled")
+            _print("🔐 OAuth2 Authentication: Enabled")
             if oauth2_config:
-                print(f"🔗 Issuer: {oauth2_config.get('issuer_url', 'Not configured')}")
-                print(f"👥 Audience: {oauth2_config.get('audience', 'Not configured')}")
-                print(
+                _print(
+                    f"🔗 Issuer: {oauth2_config.get('issuer_url', 'Not configured')}"
+                )
+                _print(
+                    f"👥 Audience: {oauth2_config.get('audience', 'Not configured')}"
+                )
+                _print(
                     f"🔑 Required Scopes: {oauth2_config.get('required_scopes', 'read:mimic-data')}"
                 )
-            print("\n⚠️  Security Notice:")
-            print("   - OAuth2 authentication is now required for all API calls")
-            print("   - Ensure you have a valid access token with the required scopes")
-            print(
+            _print("\n⚠️  Security Notice:")
+            _print("   - OAuth2 authentication is now required for all API calls")
+            _print("   - Ensure you have a valid access token with the required scopes")
+            _print(
                 "   - Set M4_OAUTH2_TOKEN environment variable with your Bearer token"
             )
         else:
-            print("🔓 OAuth2 Authentication: Disabled")
+            _print("🔓 OAuth2 Authentication: Disabled")
 
-        print("\n🔄 Please restart Claude Desktop to apply changes")
+        _print("\n🔄 Please restart Claude Desktop to apply changes")
 
         return True
 
     except Exception as e:
-        print(f"❌ Error setting up Claude Desktop: {e}")
+        _print(f"❌ Error setting up Claude Desktop: {e}")
         return False
 
 
@@ -295,26 +314,26 @@ def main():
 
     # Validate backend-specific arguments
     if args.backend in ("duckdb",) and args.project_id:
-        print("❌ Error: --project-id can only be used with --backend bigquery")
+        _print("❌ Error: --project-id can only be used with --backend bigquery")
         exit(1)
 
     if args.backend == "bigquery" and args.db_path:
-        print("❌ Error: --db-path can only be used with --backend duckdb")
+        _print("❌ Error: --db-path can only be used with --backend duckdb")
         exit(1)
 
     # Require project_id for BigQuery backend
     if args.backend == "bigquery" and not args.project_id:
-        print("❌ Error: --project-id is required when using --backend bigquery")
+        _print("❌ Error: --project-id is required when using --backend bigquery")
         exit(1)
 
-    print("🚀 Setting up M4 MCP Server with Claude Desktop...")
-    print(f"📊 Backend: {get_active_backend()} (from m4_data/config.json)")
+    _print("🚀 Setting up M4 MCP Server with Claude Desktop...")
+    _print(f"📊 Backend: {get_active_backend()} (from m4_data/config.json)")
 
     # Prepare OAuth2 configuration if enabled
     oauth2_config = None
     if args.enable_oauth2:
         if not args.oauth2_issuer or not args.oauth2_audience:
-            print(
+            _print(
                 "❌ Error: --oauth2-issuer and --oauth2-audience are required when --enable-oauth2 is used"
             )
             exit(1)
@@ -334,12 +353,12 @@ def main():
     )
 
     if success:
-        print("\n🎉 Setup complete! You can now use M4 tools in Claude Desktop.")
-        print(
+        _print("\n🎉 Setup complete! You can now use M4 tools in Claude Desktop.")
+        _print(
             "\n💡 Try asking Claude: 'What tools do you have available for MIMIC-IV data?'"
         )
     else:
-        print("\n💥 Setup failed. Please check the error messages above.")
+        _print("\n💥 Setup failed. Please check the error messages above.")
         exit(1)
 
 
