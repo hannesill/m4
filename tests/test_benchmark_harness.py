@@ -1323,22 +1323,6 @@ def test_resolve_agent_creds_returns_none_when_user_missing(monkeypatch):
     assert run._resolve_agent_creds() is None
 
 
-def test_chown_recursive(tmp_path):
-    """_chown_recursive changes ownership of all files and dirs."""
-    run = _load_module("benchmark_run_chown", "benchmark/run.py")
-
-    (tmp_path / "sub").mkdir()
-    (tmp_path / "sub" / "file.txt").write_text("data")
-
-    # Just verify it doesn't crash with current uid/gid
-    uid = os.getuid()
-    gid = os.getgid()
-    run._chown_recursive(tmp_path, uid, gid)
-
-    # Verify ownership
-    assert (tmp_path / "sub" / "file.txt").stat().st_uid == uid
-
-
 # ── CLI flag: isolation is default ──────────────────────────────────────
 
 

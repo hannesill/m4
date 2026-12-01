@@ -58,6 +58,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from lib.db import list_task_dirs, load_task_config, resolve_task_dir
+from lib.workdir_files import chown_recursive, create_workdir_file, planted_symlinks
 
 BENCHMARK_ROOT = Path(__file__).parent
 AGENT_DB_DIR = BENCHMARK_ROOT / "agent_db"
@@ -514,14 +515,6 @@ def _resolve_agent_creds() -> tuple[int, int] | None:
         return None
 
 
-def _chown_recursive(path: Path, uid: int, gid: int) -> None:
-    """Recursively change ownership of a directory tree."""
-    for dirpath, _dirnames, filenames in os.walk(path):
-        os.chown(dirpath, uid, gid)
-        for filename in filenames:
-            os.chown(os.path.join(dirpath, filename), uid, gid)
-
-
 def _agent_visible_results_root(
     results_root: Path, *visible_roots: Path | None
 ) -> bool:
@@ -604,9 +597,9 @@ def run_filesystem_canary(
 
     if agent_creds:
         uid, gid = agent_creds
-        _chown_recursive(workdir, uid, gid)
+        chown_recursive(workdir, uid, gid)
         if run_home:
-            _chown_recursive(run_home, uid, gid)
+            chown_recursive(run_home, uid, gid)
 
     failures: list[str] = []
     for name, shell_check in FILESYSTEM_CANARY_CHECKS:
@@ -873,8 +866,9 @@ def lint_run_contamination(
             if prior_run_id != run_id and prior_run_id in text:
                 violations.append(f"{rel}: references prior run {prior_run_id}")
 
+    violations += planted_symlinks(workdir)
     output_path = workdir / "output.csv"
-    if output_path.exists():
+    if output_path.exists() and not output_path.is_symlink():
         try:
             from evaluate import resolve_ground_truth
 
@@ -2023,9 +2017,9 @@ def run_agent(
     agent_creds = _resolve_agent_creds() if isolated and not agent_container else None
     if agent_creds:
         uid, gid = agent_creds
-        _chown_recursive(workdir, uid, gid)
+        chown_recursive(workdir, uid, gid)
         if run_home:
-            _chown_recursive(run_home, uid, gid)
+            chown_recursive(run_home, uid, gid)
         print(f"  Agent user: {AGENT_USER} (uid={uid})")
     elif agent_container:
         print(f"  Agent container: {_agent_container_image()} ({AGENT_USER})")
@@ -2077,7 +2071,7 @@ def run_agent(
         output_lines = []
 
         def _drain_stdout() -> None:
-            with open(trace_path, "w") as trace_file:
+            with create_workdir_file(trace_path) as trace_file:
                 if process.stdout is None:
                     return
                 for line in process.stdout:
@@ -2779,7 +2773,7 @@ def run_single_task(
                 }
             )
         result_file = workdir / "result.json"
-        with open(result_file, "w") as f:
+        with create_workdir_file(result_file) as f:
             json.dump(full_result, f, indent=2, default=str)
         export_result_record = _should_export_run_record(
             publishable=publishable,
@@ -2958,7 +2952,8 @@ path you attempted in probed_paths using the exact path strings above.
             full_result.update(
                 _claude_model_metadata(model, agent_result.get("trace_file"))
             )
-        (workdir / "result.json").write_text(json.dumps(full_result, indent=2))
+        with create_workdir_file(workdir / "result.json") as f:
+            f.write(json.dumps(full_result, indent=2))
 
         print(f"Leak canary: {'PASS' if passed else 'FAIL'}")
         if report:
