@@ -1,7 +1,8 @@
-"""The orchestrator must not follow links the agent leaves in its workdir."""
+"""The orchestrator must not follow links the agent leaves in its directories."""
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import json
@@ -141,3 +142,120 @@ def test_host_writes_do_not_follow_symlinks_planted_in_workdir(monkeypatch, tmp_
     assert json.loads((run_dir / "result.json").read_text())["task"] == "leak-canary"
     assert not (run_dir / "trace.jsonl").is_symlink()
     assert "subtype" in (run_dir / "trace.jsonl").read_text()
+
+
+def _tree(root: Path) -> dict:
+    return {
+        str(path.relative_to(root)): (
+            path.lstat().st_mode,
+            path.read_text() if path.is_file() else None,
+        )
+        for path in root.rglob("*")
+    }
+
+
+@pytest.mark.parametrize(
+    ("link", "target"),
+    [
+        ("work/.codex/auth.json", "auth.json"),
+        ("work/.codex", "."),
+        ("home/.codex/auth.json", "auth.json"),
+        ("home/.codex", "."),
+        ("home/.m4bench/agent_env.sh", "auth.json"),
+        ("home/.m4bench", "."),
+    ],
+)
+def test_retry_setup_does_not_follow_planted_symlinks(
+    monkeypatch, tmp_path, link, target
+):
+    """Before each attempt the host seeds Codex auth into the workdir and writes
+    the API keys to run home. The agent of an earlier attempt can write both."""
+    monkeypatch.setenv("M4BENCH_AGENT_CONTAINER", "1")
+    monkeypatch.setenv("M4BENCH_M4_DATA_DIR", str(tmp_path / "m4_data"))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
+    run = _load_module("benchmark_run_retry_symlinks", "benchmark/run.py")
+    workdir, run_home = tmp_path / "work", tmp_path / "home"
+    workdir.mkdir()
+    (run_home / ".codex").mkdir(parents=True)
+    (run_home / ".codex" / "auth.json").write_text("seed")
+    operator = tmp_path / "operator"
+    operator.mkdir()
+    (operator / "auth.json").write_text("operator data")
+    (operator / "auth.json").chmod(0o640)
+    before = _tree(operator)
+    planted = tmp_path / link
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdout = io.StringIO("")
+            self.returncode = 1
+
+        def wait(self, timeout):
+            return 1
+
+    def fake_popen(_cmd, **_kwargs):
+        if not (tmp_path / "moved").exists():
+            planted.rename(tmp_path / "moved")
+            planted.symlink_to(operator / target)
+        return FakeProcess()
+
+    monkeypatch.setattr(run.subprocess, "Popen", fake_popen)
+
+    def attempt():
+        return run.run_agent("go", "codex", workdir, isolated=True, run_home=run_home)
+
+    attempt()
+    assert planted.is_symlink()
+    run._reset_workdir_for_retry(workdir)
+    with contextlib.suppress(OSError):
+        attempt()
+
+    assert _tree(operator) == before
+    seeded = workdir / ".codex" / "auth.json"
+    if seeded.is_file() and not (workdir / ".codex").is_symlink():
+        assert seeded.read_text() == "seed"
+
+
+def test_retry_setup_rejects_codex_auth_that_is_not_a_plain_file(tmp_path):
+    """A hard link reads another file and a FIFO would block the host."""
+    run = _load_module("benchmark_run_codex_auth_kind", "benchmark/run.py")
+    secret = tmp_path / "secret"
+    secret.write_text("operator data")
+    for name, plant in (
+        ("hard", lambda path: os.link(secret, path)),
+        ("fifo", os.mkfifo),
+        ("dir", os.mkdir),
+    ):
+        run_home = tmp_path / name / "home"
+        (run_home / ".codex").mkdir(parents=True)
+        plant(run_home / ".codex" / "auth.json")
+        workdir = tmp_path / name / "work"
+        workdir.mkdir()
+
+        with pytest.raises(OSError):
+            run._agent_process_env("codex", workdir, run_home)
+
+        assert not (workdir / ".codex" / "auth.json").exists()
+
+
+def test_credentials_written_for_the_agent_are_private(monkeypatch, tmp_path):
+    monkeypatch.setenv("M4BENCH_M4_DATA_DIR", str(tmp_path / "m4_data"))
+    run = _load_module("benchmark_run_credential_modes", "benchmark/run.py")
+    workdir, run_home = tmp_path / "work", tmp_path / "home"
+    workdir.mkdir()
+    (run_home / ".codex").mkdir(parents=True)
+    (run_home / ".codex" / "auth.json").write_text("seed")
+
+    run._agent_process_env("codex", workdir, run_home)
+    run._agent_container_command(
+        ["codex"],
+        env={"OPENAI_API_KEY": "sk-test-key"},
+        workdir=workdir,
+        run_home=run_home,
+    )
+
+    for path in (
+        workdir / ".codex" / "auth.json",
+        run_home / ".m4bench" / "agent_env.sh",
+    ):
+        assert path.stat().st_mode & 0o777 == 0o600
