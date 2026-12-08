@@ -50,12 +50,16 @@ def normalize_key_columns(df: pd.DataFrame, key_columns: list[str]) -> pd.DataFr
     """Normalize join keys so CSV parser dtype guesses do not change scoring."""
     normalized = df.copy()
     for col in key_columns:
+        # A blank key cell must not decide the column's type: it stays a
+        # missing key (an extra, unmatched row) instead of turning the whole
+        # column into strings that can no longer be joined to the truth keys.
+        present = normalized[col].notna()
         numeric = pd.to_numeric(normalized[col], errors="coerce")
-        if numeric.notna().all():
+        if numeric[present].notna().all():
             normalized[col] = numeric
             continue
         datetimes = pd.to_datetime(normalized[col], errors="coerce")
-        if datetimes.notna().all():
+        if datetimes[present].notna().all():
             normalized[col] = datetimes
             continue
         normalized[col] = normalized[col].astype("string")
