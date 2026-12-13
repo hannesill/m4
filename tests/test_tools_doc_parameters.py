@@ -31,5 +31,5 @@ def test_parameter_lists_are_found():
 @pytest.mark.parametrize("tool_name", sorted(DOCUMENTED))
 def test_documented_parameters_match_the_tool(tool_name):
     tool = getattr(mcp_server, tool_name)
-    signature = inspect.signature(tool.fn)
+    signature = inspect.signature(getattr(tool, "fn", tool))
     assert DOCUMENTED[tool_name] == set(signature.parameters)
