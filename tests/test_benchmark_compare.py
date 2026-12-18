@@ -99,6 +99,61 @@ def test_compare_missing_null_truth_key_is_not_a_match(tmp_path):
     assert result["score"]["match_rate"] == 0.5
 
 
+def test_compare_blank_agent_key_counts_as_extra_row(tmp_path):
+    compare = _load_compare()
+    truth = tmp_path / "truth.csv"
+    agent = tmp_path / "agent.csv"
+    _write_csv(truth, [{"stay_id": 1, "score": 4}, {"stay_id": 2, "score": 5}])
+    _write_csv(
+        agent,
+        [
+            {"stay_id": 1, "score": 4},
+            {"stay_id": 2, "score": 5},
+            {"stay_id": None, "score": 7},
+        ],
+    )
+
+    result = compare.compare_derived_tables(
+        str(agent), str(truth), key_columns=["stay_id"], value_columns=["score"]
+    )
+
+    assert result["score"]["matched"] == 2
+    assert result["score"]["extra_rows"] == 1
+    assert result["score"]["match_rate"] == 2 / 3
+
+
+def test_compare_blank_agent_timestamp_key_counts_as_extra_row(tmp_path):
+    compare = _load_compare()
+    truth = tmp_path / "truth.csv"
+    agent = tmp_path / "agent.csv"
+    _write_csv(
+        truth,
+        [
+            {"stay_id": 1, "charttime": "2150-01-01 10:00:00", "rate": 1.5},
+            {"stay_id": 1, "charttime": "2150-01-01 11:00:00", "rate": 2.0},
+        ],
+    )
+    _write_csv(
+        agent,
+        [
+            {"stay_id": 1, "charttime": "2150-01-01 10:00:00", "rate": 1.5},
+            {"stay_id": 1, "charttime": "2150-01-01 11:00:00", "rate": 2.0},
+            {"stay_id": 1, "charttime": None, "rate": 0.0},
+        ],
+    )
+
+    result = compare.compare_derived_tables(
+        str(agent),
+        str(truth),
+        key_columns=["stay_id", "charttime"],
+        value_columns=["rate"],
+    )
+
+    assert result["rate"]["matched"] == 2
+    assert result["rate"]["extra_rows"] == 1
+    assert result["rate"]["match_rate"] == 2 / 3
+
+
 def test_scored_value_columns_includes_required_clinical_fields():
     compare = _load_compare()
 
